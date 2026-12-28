@@ -1,44 +1,37 @@
+import os
+from pathlib import Path
+from typing import Any, cast
+
 import pandas as pd
 
-from Database.sqldb import Database
+from Evaluation.Utils.data_loader import load_experiments
 from log import Logger
 
 logger = Logger("efficiency").get_logger()
 
 
-def calculate_efficiency():
-    logger.info("Loading efficiency data using the Database manager...")
+def clean_float(val: float, decimals: int = 4) -> float:
+    """Snap IEEE-754 near-zero noise to 0.0 and round cleanly for CSV/Excel export."""
+    if pd.isna(val) or abs(val) < 1e-12:
+        return 0.0
+    return round(float(val), decimals)
 
-    db = Database()
 
-    query = """
-        SELECT 
-            system_type, environment, dataset_name, experiment_type, use_metadata,
-            latency_preprocessor, latency_retrieval, latency_generation,
-            tokens_preprocessor, tokens_retrieval, tokens_generation,
-            calls_preprocessor, calls_retrieval, calls_generation
-        FROM experiments
-    """
+def calculate_efficiency(save_csv: bool = True):
+    logger.info("Loading efficiency data from Parquet cache...")
+    df = load_experiments()
 
-    try:
-        rows = db.fetch_all(query)
-    except Exception as e:
-        logger.exception(f"Failed to fetch data: {e}")
+    if df.empty:
+        logger.warning("No valid experiment data found!")
         return
 
-    if not rows:
-        logger.warning(
-            "No valid experiment data found! Have you run any evaluations yet?"
-        )
-        return
-
-    total_rows = len(rows)
-    logger.info(f"Successfully loaded {total_rows} fact-checking trials.")
-
-    # Convert to Pandas DataFrame
-    df = pd.DataFrame([dict(row) for row in rows])
+    total_rows = len(df)
+    logger.info(f"Loaded {total_rows:,} fact-checking trials.")
 
     group_cols = [
+        "quarter",
+        "llm_model",
+        "embedding_model",
         "system_type",
         "dataset_name",
         "environment",
@@ -46,99 +39,97 @@ def calculate_efficiency():
         "use_metadata",
     ]
 
-    # Check for unexpected nulls in core metadata (ignoring use_metadata since FEVER uses NULL intentionally)
-    core_group_cols = [col for col in group_cols if col != "use_metadata"]
-    null_count = df[core_group_cols].isna().any(axis=1).sum()
-    if null_count > 0:
-        logger.warning(
-            f"Found {null_count} trials with NULL core metadata in {core_group_cols}."
-        )
+    stage_cols = [
+        "latency_preprocessor",
+        "latency_retrieval",
+        "latency_generation",
+        "tokens_preprocessor",
+        "tokens_retrieval",
+        "tokens_generation",
+        "calls_preprocessor",
+        "calls_retrieval",
+        "calls_generation",
+        "total_latency",
+        "total_tokens",
+        "total_calls",
+    ]
 
-    # Calculate the 'Total Pipeline' metrics for each claim
-    df["total_latency"] = (
-        df["latency_preprocessor"] + df["latency_retrieval"] + df["latency_generation"]
-    )
-    df["total_tokens"] = (
-        df["tokens_preprocessor"] + df["tokens_retrieval"] + df["tokens_generation"]
-    )
-    df["total_calls"] = (
-        df["calls_preprocessor"] + df["calls_retrieval"] + df["calls_generation"]
-    )
+    # Ensure stage columns are numeric and NaN-safe
+    for col in stage_cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
 
-    # =========================================================
-    # MULTI-SYSTEM EFFICIENCY REPORT
-    # =========================================================
-
-    # dropna=False ensures trials with NULL metadata are not silently dropped
-    grouped_experiments = df.groupby(group_cols, dropna=False)
-
+    summary_rows = []
     total_analyzed = 0
 
-    def is_nullish(value):
-        if value is None or value is pd.NA:
-            return True
-        if isinstance(value, float):
-            return pd.isna(value)
-        return False
+    for keys, group in df.groupby(group_cols, dropna=False):
+        (
+            quarter,
+            llm_model,
+            embed_model,
+            sys_type,
+            ds_name,
+            env,
+            exp_type,
+            use_meta,
+        ) = keys
 
-    for (sys_type, ds_name, env, exp_type, use_meta), group in grouped_experiments:
         group_size = len(group)
         total_analyzed += group_size
+        meta_str = (
+            "N/A" if pd.isna(cast(Any, use_meta)) else ("ON" if use_meta else "OFF")
+        )
 
-        display_sys = "UNKNOWN / NULL" if is_nullish(sys_type) else sys_type
-        display_ds = "UNKNOWN / NULL" if is_nullish(ds_name) else ds_name
-        display_env = "UNKNOWN / NULL" if is_nullish(env) else env
-        display_exp = "UNKNOWN / NULL" if is_nullish(exp_type) else exp_type
-        display_meta = "N/A" if is_nullish(use_meta) else ("ON" if use_meta else "OFF")
+        # Compute per-replicate summary stats, then aggregate across replicates
+        rep_grouped = group.groupby("replicate", dropna=False)
+        rep_means = rep_grouped[stage_cols].mean()
+        rep_lat_median = rep_grouped["total_latency"].median()
+        rep_lat_p95 = rep_grouped["total_latency"].quantile(0.95)
+        rep_tok_median = rep_grouped["total_tokens"].median()
 
-        logger.info(f"SYSTEM: {display_sys}")
+        row: dict[str, Any] = {
+            "quarter": quarter,
+            "llm_model": llm_model,
+            "embedding_model": embed_model,
+            "system_type": sys_type,
+            "dataset_name": ds_name,
+            "environment": env,
+            "experiment_type": exp_type,
+            "use_metadata": meta_str,
+            "n_claims": group_size,
+            "n_replicates": len(rep_means),
+        }
+
+        for col in stage_cols:
+            decimals = 2 if "tokens" in col else 4
+            row[f"{col}_mean"] = clean_float(rep_means[col].mean(), decimals)
+            row[f"{col}_std"] = clean_float(rep_means[col].std(ddof=1), decimals)
+
+        row["total_latency_median"] = clean_float(rep_lat_median.mean(), 4)
+        row["total_latency_p95"] = clean_float(rep_lat_p95.mean(), 4)
+        row["total_tokens_median"] = clean_float(rep_tok_median.mean(), 2)
+
+        summary_rows.append(row)
+
         logger.info(
-            f"DATASET: {display_ds} | ENV: {display_env} | EXP TYPE: {display_exp} | METADATA: {display_meta}"
-        )
-        logger.info(f"SAMPLE SIZE: {group_size} claims")
-
-        # Build the table as a single formatted string
-        table = "\n"
-        table += f"{'STAGE':<28} | {'LATENCY':>12} | {'TOKENS':>12} | {'CALLS':>10}\n"
-        table += "-" * 72 + "\n"
-
-        def get_row(stage_name, lat_col, tok_col, call_col):
-            avg_lat = group[lat_col].mean()
-            avg_tok = group[tok_col].mean()
-            avg_cal = group[call_col].mean()
-            return f"{stage_name:<28} | {avg_lat:>8.2f} sec | {avg_tok:>12.1f} | {avg_cal:>6.1f} calls\n"
-
-        # Stage Rows
-        table += get_row(
-            "1. Preprocessor",
-            "latency_preprocessor",
-            "tokens_preprocessor",
-            "calls_preprocessor",
-        )
-        table += get_row(
-            "2. Retrieval", "latency_retrieval", "tokens_retrieval", "calls_retrieval"
-        )
-        table += get_row(
-            "3. Generation/Verification",
-            "latency_generation",
-            "tokens_generation",
-            "calls_generation",
-        )
-        table += "-" * 65 + "\n"
-
-        # Total Row
-        table += get_row(
-            "TOTAL END-TO-END", "total_latency", "total_tokens", "total_calls"
+            f"[{quarter}] {sys_type} | {ds_name} | {exp_type} | META: {meta_str} | "
+            f"Latency: {row['total_latency_mean']:.2f}±{row['total_latency_std']:.2f}s "
+            f"(p50={row['total_latency_median']:.2f}s, p95={row['total_latency_p95']:.2f}s) | "
+            f"Tokens: {row['total_tokens_mean']:.1f}±{row['total_tokens_std']:.1f} | "
+            f"Calls: {row['total_calls_mean']:.2f}"
         )
 
-        logger.info(table)
-        logger.info("=" * 20)
-
-    # Final sanity check: make sure all loaded rows were analyzed
     if total_analyzed != total_rows:
         logger.warning(
-            f"Discrepancy detected: Loaded {total_rows} trials, but analyzed {total_analyzed} trials."
+            f"Discrepancy detected: Loaded {total_rows:,} trials, analyzed {total_analyzed:,}."
         )
+
+    if save_csv:
+        out_dir = Path(os.getenv("ANALYSIS_OUTPUT_DIR", "Outputs/analysis_results"))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / "efficiency_summary.csv"
+        pd.DataFrame(summary_rows).to_csv(out_path, index=False)
+        logger.info(f"Saved efficiency summary to {out_path}")
 
 
 if __name__ == "__main__":
