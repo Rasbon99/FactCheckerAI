@@ -63,7 +63,7 @@ class ChatLlamaCppServer(BaseChatModel):
     """Drop-in LangChain chat model targeting a local containerized llama-server."""
 
     model: str = ""
-    temperature: float = 0.1
+    temperature: float = 0.0
     max_tokens: int = 2048
 
     def _generate(
