@@ -1,3 +1,4 @@
+import copy
 import os
 import json
 import random
@@ -51,7 +52,7 @@ def generate_missing_dataset(base_claims, active_dataset):
     )
 
     for row in base_claims:
-        new_row = row.copy()
+        new_row = copy.deepcopy(row)
         new_row["label"] = nei_label  # Update ground truth
 
         if active_dataset == "FEVER":
@@ -74,24 +75,27 @@ def generate_noisy_dataset(base_claims, active_dataset):
 
     if active_dataset == "FEVER":
         all_evidence = [
-            row.get("evidence", []) for row in base_claims if row.get("evidence")
+            copy.deepcopy(row.get("evidence", []))
+            for row in base_claims
+            if row.get("evidence")
         ]
     else:
         all_ids = [row.get("internal_id") for row in base_claims]
 
     for row in base_claims:
-        new_row = row.copy()
+        new_row = copy.deepcopy(row)
 
         if active_dataset == "FEVER":
             current_evidence = new_row.get("evidence", [])
             noise = random.sample(all_evidence, 3)
             for noise_block in noise:
-                current_evidence.extend(noise_block)
+                current_evidence.extend(copy.deepcopy(noise_block))
             new_row["evidence"] = current_evidence
 
         elif active_dataset == "AVERITEC":
-            # Pass instructions to the retriever to grab extra noise
-            new_row["noisy_ids"] = random.sample(all_ids, 3)
+            # Pass instructions to the retriever to grab extra noise (excluding itself)
+            candidate_ids = [cid for cid in all_ids if cid != row.get("internal_id")]
+            new_row["noisy_ids"] = random.sample(candidate_ids, 3)
 
         dataset.append(new_row)
 
@@ -102,7 +106,7 @@ def generate_conflicting_dataset(base_claims, active_dataset):
     """
     TRAP 3: CONFLICTING EVIDENCE
     FEVER: Injects evidence from opposite labels.
-    AVeriTeC: Swaps the internal_id with an opposite claim's ID.
+    AVeriTeC: Keeps the original internal_id and adds a 'conflict_ids' array from an opposite claim.
     """
     dataset = []
 
@@ -114,21 +118,25 @@ def generate_conflicting_dataset(base_claims, active_dataset):
     refutes_rows = [row for row in base_claims if row["label"] == refutes_label]
 
     for row in base_claims:
-        new_row = row.copy()
+        new_row = copy.deepcopy(row)
 
         if row["label"] == supports_label and refutes_rows:
             conflict_source = random.choice(refutes_rows)
             if active_dataset == "FEVER":
-                new_row["evidence"].extend(conflict_source.get("evidence", []))
+                new_row.setdefault("evidence", []).extend(
+                    copy.deepcopy(conflict_source.get("evidence", []))
+                )
             else:
-                new_row["internal_id"] = conflict_source["internal_id"]
+                new_row["conflict_ids"] = [conflict_source["internal_id"]]
 
         elif row["label"] == refutes_label and supports_rows:
             conflict_source = random.choice(supports_rows)
             if active_dataset == "FEVER":
-                new_row["evidence"].extend(conflict_source.get("evidence", []))
+                new_row.setdefault("evidence", []).extend(
+                    copy.deepcopy(conflict_source.get("evidence", []))
+                )
             else:
-                new_row["internal_id"] = conflict_source["internal_id"]
+                new_row["conflict_ids"] = [conflict_source["internal_id"]]
 
         dataset.append(new_row)
 
