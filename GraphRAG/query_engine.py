@@ -75,7 +75,7 @@ class QueryEngine:
 
         self.llm_model = ChatLlamaCppServer(
             model=self.model_alias,
-            temperature=0.1,
+            temperature=0.0,
             max_tokens=2048,
         )
         self.index_name = index_name

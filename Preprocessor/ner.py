@@ -8,6 +8,21 @@ from llamacpp_client import ChatLlamaCppServer
 from log import Logger
 
 
+def _parse_first_json_object(text: str) -> dict:
+    """Extracts and parses the first valid JSON object from an LLM response."""
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start != -1:
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        start = text.find("{", start + 1)
+    raise ValueError(f"No valid JSON object found in response: {text!r}")
+
+
 class NER:
     def __init__(self, env_file="key.env"):
         """
@@ -47,10 +62,11 @@ class NER:
 
             messages = [
                 SystemMessage(
-                    content="""You are an NER model that extracts entities and the topic from a text.
+                    content="""You are an NER model that extracts named entities and the main topic from the provided text.
+                    Extract ONLY entities explicitly present in the input text.
                     The output MUST be a valid JSON object strictly formatted as:
-                    {"topic": "Technology", "entities": ["Elon Musk", "SpaceX", "Tesla", "Paris"]}.
-                    Output ONLY the JSON object. No prose, no preamble, no markdown formatting."""
+                    {"topic": "<main topic>", "entities": ["<Entity 1>", "<Entity 2>"]}
+                    Output ONLY the JSON object. No prose, no preamble, no trailing punctuation, no markdown formatting."""
                 ),
                 HumanMessage(content=text),
             ]
@@ -65,10 +81,6 @@ class NER:
             result = content if isinstance(content, str) else json.dumps(content)
             result = result.strip()
 
-            # Sanitize markdown code fences if wrapped by the model
-            if result.startswith("```"):
-                result = result.strip("```json").strip("```").strip()
-
             self.logger.debug("Raw API response: %s", result)
 
             tokens = (
@@ -77,7 +89,7 @@ class NER:
                 else 0
             )
 
-            return json.loads(result), tokens
+            return _parse_first_json_object(result), tokens
 
         except Exception as e:
             self.logger.exception("Error extracting topic and entities: %s", e)
@@ -141,11 +153,7 @@ class NER:
                 else json.dumps(response_content)
             ).strip()
 
-            # Sanitize markdown code fences if wrapped by the model
-            if result_text.startswith("```"):
-                result_text = result_text.strip("```json").strip("```").strip()
-
-            unified_mapping = json.loads(result_text)
+            unified_mapping = _parse_first_json_object(result_text)
 
             entity_groups = defaultdict(list)
             for original_entity, unified_entity in unified_mapping.items():

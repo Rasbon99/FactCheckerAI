@@ -22,7 +22,7 @@ class Summarizer:
         dotenv.load_dotenv(env_file, override=True)
         self.model_alias = os.getenv("LLM_MODEL_ALIAS", "meta-llama-3")
 
-    def claim_title_summarize(self, text, max_tokens=1024, temperature=0.5, stop=None):
+    def claim_title_summarize(self, text, max_tokens=1024, temperature=0.0, stop=None):
         """
         Generates a summary for the given claim using the llama.cpp server.
 
