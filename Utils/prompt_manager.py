@@ -23,7 +23,7 @@ def get_dataset_response_format_instructions(dataset_name: str) -> str:
         - Supported: The evidence clearly proves the claim is true.
         - Refuted: The evidence clearly proves the claim is false.
         - Not Enough Evidence: The evidence does not contain the information needed to judge the claim.
-        - Conflicting Evidence/Cherry-picking: The claim is technically true but leaves out crucial context, is misleading, or the evidence is heavily mixed."""
+        - Conflicting Evidence/Cherrypicking: The claim is technically true but leaves out crucial context, is misleading, or the evidence is heavily mixed."""
 
     else:
         return ""
