@@ -85,7 +85,7 @@ def calculate_effectiveness():
                 "SUPPORTED",
                 "REFUTED",
                 "NOT ENOUGH EVIDENCE",
-                "CONFLICTING EVIDENCE/CHERRY-PICKING",
+                "CONFLICTING EVIDENCE/CHERRYPICKING",
             ]
         elif "FEVER" in dataset_upper:
             expected_labels = ["SUPPORTS", "REFUTES", "NOT ENOUGH INFO"]
