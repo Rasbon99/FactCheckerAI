@@ -6,14 +6,14 @@ import random
 
 logger = Logger("dataset_manager").get_logger()
 
-# Lock the random seed globally for all experiments that
-experiment_seed = int(os.getenv("EXPERIMENT_RANDOM_SEED", "42"))
-random.seed(experiment_seed)
-
 
 class DatasetManager:
     def __init__(self, env_file="key.env"):
         dotenv.load_dotenv(env_file, override=False)
+
+        # Lock the random seed globally for all experiments
+        experiment_seed = int(os.getenv("EXPERIMENT_RANDOM_SEED", "42"))
+        random.seed(experiment_seed)
 
         self.active_dataset = os.getenv("EXPERIMENT_ACTIVE_DATASET", "FEVER").upper()
 
@@ -33,7 +33,7 @@ class DatasetManager:
             "FEVER_DATASET_PATH", "Datasets/FEVER/fever_dev_dataset.jsonl"
         )
         self.averitec_path = os.getenv(
-            "AVERITEC_DATASET_PATH", "Datasets/AVeriTeC/averitec_dev_dataset.json"
+            "AVERITEC_DATASET_PATH", "Datasets/AVERITEC/averitec_dev_dataset.json"
         )
 
     def load_data(self, max_claims=None):
@@ -48,7 +48,8 @@ class DatasetManager:
                     if max_claims is not None and i >= max_claims:
                         break
                     claim_data = json.loads(line)
-                    claim_data["internal_id"] = str(i)
+                    if not claim_data.get("internal_id"):
+                        claim_data["internal_id"] = str(i)
                     data_list.append(claim_data)
 
         elif self.active_dataset == "AVERITEC":
@@ -59,7 +60,8 @@ class DatasetManager:
                 for i, claim_data in enumerate(full_array):
                     if max_claims is not None and i >= max_claims:
                         break
-                    claim_data["internal_id"] = str(i)
+                    if not claim_data.get("internal_id"):
+                        claim_data["internal_id"] = str(i)
                     data_list.append(claim_data)
 
         return data_list
@@ -67,12 +69,12 @@ class DatasetManager:
     def build_search_query(self, data):
         """Builds an enriched query using metadata for AVeriTeC."""
         if self.active_dataset != "AVERITEC":
-            return data.get("claim", "")
+            return data.get("claim") or ""
 
-        claim = data.get("claim", "")
-        speaker = data.get("speaker", "")
-        location_ISO_code = data.get("location_ISO_code", "")
-        reporting_source = data.get("reporting_source", "")
+        claim = data.get("claim") or ""
+        speaker = data.get("speaker") or ""
+        location_ISO_code = data.get("location_ISO_code") or ""
+        reporting_source = data.get("reporting_source") or ""
 
         final_query_parts = [claim]
 
